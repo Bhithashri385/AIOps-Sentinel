@@ -66,3 +66,39 @@ def forecast(data:ForecastInput):
         raise HTTPException(422,"CPU history must contain six finite percentages between 0 and 100")
     result=models()["forecast"].predict(np.array([data.cpu_history]))[0]
     return {"next_cpu_pct":float(np.clip(result,0,100)),"horizon":"one synthetic minute"}
+
+class RealForecastInput(BaseModel):
+    cpu_history: list[float] = Field(min_length=12,max_length=12)
+
+class DriftInput(BaseModel):
+    cpu_window: list[float] = Field(min_length=30,max_length=5000)
+
+@app.get("/real-metrics")
+def real_metrics():
+    path=ROOT/"artifacts"/"real_metrics.json"
+    if not path.exists():
+        raise HTTPException(503,"Run python real_forecast.py first")
+    return json.loads(path.read_text())
+
+@app.post("/real-forecast")
+def real_forecast(data:RealForecastInput):
+    if not all(np.isfinite(v) and 0<=v<=100 for v in data.cpu_history):
+        raise HTTPException(422,"Provide twelve valid CPU percentages")
+    if not (ROOT/"artifacts"/"cpu_lstm.pt").exists():
+        raise HTTPException(503,"Run python real_forecast.py first")
+    from real_forecast import predict_cpu
+    import time
+    start=time.perf_counter()
+    value=predict_cpu(data.cpu_history)
+    return {"next_cpu_pct":value,"horizon_minutes":5,"elapsed_ms":round((time.perf_counter()-start)*1000,2),
+            "scope":"Historical AWS CPU trace forecast; not a failure probability."}
+
+@app.post("/drift")
+def drift(data:DriftInput):
+    if not all(np.isfinite(v) and 0<=v<=100 for v in data.cpu_window):
+        raise HTTPException(422,"Provide valid CPU percentages")
+    path=ROOT/"artifacts"/"cpu_reference.npy"
+    if not path.exists():
+        raise HTTPException(503,"Run python real_forecast.py first")
+    from drift import compare
+    return compare(np.load(path,allow_pickle=False),data.cpu_window)
